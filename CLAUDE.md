@@ -1,0 +1,1 @@
+- after each step, run go vet and gotestsum

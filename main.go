@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/kvalv/ruter/ruter"
 	"github.com/spf13/cobra"
@@ -72,7 +74,6 @@ var nextCmd = &cobra.Command{
 					slog.Int64("nextStopsCount", int64(len(dep.NextStops))),
 				)
 				for _, st := range dep.NextStops {
-					fmt.Printf("   name=%s (%s) \n", st.Name, st.ID)
 					if st.ID == target.ID || st.Name == target.Name {
 						match = &dep
 						break
@@ -87,7 +88,24 @@ var nextCmd = &cobra.Command{
 		}
 		slog.Info("Departure found", slog.String("Destination", match.Destination.Name), slog.Time("ExpectedDeparture", match.ExpectedDeparture))
 
-		fmt.Println(match.ExpectedDeparture.Format("15:04"))
+		output := struct {
+			Departure              string   `json:"departure"`
+			DepartureHumanReadable string   `json:"departure_human_readable"`
+			Realtime               bool     `json:"realtime"`
+			Notes                  []string `json:"notes"`
+		}{
+			Departure:              match.ExpectedDeparture.Format(time.RFC3339),
+			DepartureHumanReadable: match.ExpectedDeparture.Format("15:04"),
+			Realtime:               match.Realtime,
+			Notes:                  match.Notices,
+		}
+		if output.Notes == nil {
+			output.Notes = []string{}
+		}
+
+		jsonOutput, _ := json.MarshalIndent(output, "", "  ")
+
+		fmt.Println(string(jsonOutput))
 	},
 }
 
@@ -96,8 +114,38 @@ func init() {
 }
 
 func main() {
+	setupLogger()
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func setupLogger() {
+	// Configure logger based on LOG environment variable
+	logLevel := os.Getenv("LOG")
+	if logLevel == "" {
+		// Silent by default - discard all logs
+		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+			Level: slog.Level(1000), // Set to very high level to disable all logging
+		})))
+	} else {
+		var level slog.Level
+		switch logLevel {
+		case "debug":
+			level = slog.LevelDebug
+		case "info":
+			level = slog.LevelInfo
+		case "warn":
+			level = slog.LevelWarn
+		case "error":
+			level = slog.LevelError
+		default:
+			level = slog.LevelInfo // Default to info if unrecognized level
+		}
+		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+			Level: level,
+		})))
+	}
+
 }
