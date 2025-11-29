@@ -52,12 +52,21 @@ var (
 		Lon:   10.741697,
 	}
 
+	Solli = StopPlace{
+		ID:    "NSR:StopPlace:4281",
+		Name:  "Solli",
+		Alias: "solli",
+		Lat:   59.914820,
+		Lon:   10.718646,
+	}
+
 	// Add more as needed
 	KnownStopPlaces = []StopPlace{
 		Sollerud,
 		Ljabru,
 		Lilleaker,
 		OvreSlottsgate,
+		Solli,
 	}
 )
 
@@ -65,6 +74,9 @@ type Departure struct {
 	From              StopPlace
 	Destination       StopPlace
 	ExpectedDeparture time.Time
+	Realtime          bool
+	Notices           []string
+	NextStops         []StopPlace
 }
 
 func (d Departure) GoingWest() bool {
@@ -83,36 +95,32 @@ func (d Departure) GoingSouth() bool {
 type Departures []Departure
 
 func (d Departures) NextWest() *Departure {
-	now := time.Now()
 	for _, dep := range d {
-		if dep.GoingWest() && dep.ExpectedDeparture.After(now) {
+		if dep.GoingWest() {
 			return &dep
 		}
 	}
 	return nil
 }
 func (d Departures) NextEast() *Departure {
-	now := time.Now()
 	for _, dep := range d {
-		if dep.GoingEast() && dep.ExpectedDeparture.After(now) {
+		if dep.GoingEast() {
 			return &dep
 		}
 	}
 	return nil
 }
 func (d Departures) NextNorth() *Departure {
-	now := time.Now()
 	for _, dep := range d {
-		if dep.GoingNorth() && dep.ExpectedDeparture.After(now) {
+		if dep.GoingNorth() {
 			return &dep
 		}
 	}
 	return nil
 }
 func (d Departures) NextSouth() *Departure {
-	now := time.Now()
 	for _, dep := range d {
-		if dep.GoingSouth() && dep.ExpectedDeparture.After(now) {
+		if dep.GoingSouth() {
 			return &dep
 		}
 	}
@@ -120,7 +128,7 @@ func (d Departures) NextSouth() *Departure {
 }
 
 // Matches a stop place by ID, name, or alias (in that order)
-func FindStopPlaceByName(name string) (*StopPlace, error) {
+func FindStop(name string) (*StopPlace, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 
 	// First priority: search by ID
@@ -154,30 +162,41 @@ func DeparturesFrom(stop StopPlace) (Departures, error) {
 			stopPlace(id: $id) {
 				name
 				id
-				estimatedCalls {
+				estimatedCalls(numberOfDepartures: 12) {
 					expectedDepartureTime
 					destinationDisplay {
 						frontText
 					}
-					requestStop
+					quay {
+						latitude
+						longitude
+					}
+					realtime
+					notices {
+						id
+						publicCode
+						text
+					}
+					cancellation
 					serviceJourney {
 						line {
 							publicCode
 							transportMode
-							quays {
-								latitude
-								longitude
-								id
-								name(language: "NO")
-								publicCode
+							notices {
+								text
+							}
+							id
+							journeyPatterns {
+								quays {
+									stopPlace {
+										latitude
+										longitude
+										id
+										name(language: "NO")
+									}
+								}
 							}
 						}
-						directionType
-						id
-					}
-					quay {
-						latitude
-						longitude
 					}
 				}
 			}
@@ -221,20 +240,69 @@ func DeparturesFrom(stop StopPlace) (Departures, error) {
 		// Use DestinationDisplay.FrontText as destination name
 		destinationName := call.DestinationDisplay.FrontText
 
-		// Find the matching quay for this destination
+		// Find the matching stop place for this destination from journey patterns
 		var destination StopPlace
+		var nextStops []StopPlace
 		found := false
-		for _, quay := range call.ServiceJourney.Line.Quays {
-			if quay.Name == destinationName {
-				destination = StopPlace{
-					ID:   quay.ID,
-					Name: quay.Name,
-					Lat:  quay.Latitude,
-					Lon:  quay.Longitude,
+
+		for _, journeyPattern := range call.ServiceJourney.Line.JourneyPatterns {
+			// Find our current stop position in this journey pattern
+			currentStopIndex := -1
+			destinationIndex := -1
+
+			for i, quay := range journeyPattern.Quays {
+				if quay.StopPlace.Name == stop.Name || quay.StopPlace.ID == stop.ID {
+					currentStopIndex = i
 				}
+				if quay.StopPlace.Name == destinationName {
+					destinationIndex = i
+					destination = StopPlace{
+						ID:   quay.StopPlace.ID,
+						Name: quay.StopPlace.Name,
+						Lat:  quay.StopPlace.Latitude,
+						Lon:  quay.StopPlace.Longitude,
+					}
+				}
+			}
+
+			// If we found both current stop and destination in this pattern
+			if currentStopIndex >= 0 && destinationIndex >= 0 {
+				// Handle both directions: forward (currentStopIndex < destinationIndex) and reverse
+				if currentStopIndex < destinationIndex {
+					// Forward direction: extract stops from current+1 to destination
+					for i := currentStopIndex + 1; i <= destinationIndex; i++ {
+						quay := journeyPattern.Quays[i]
+						nextStops = append(nextStops, StopPlace{
+							ID:   quay.StopPlace.ID,
+							Name: quay.StopPlace.Name,
+							Lat:  quay.StopPlace.Latitude,
+							Lon:  quay.StopPlace.Longitude,
+						})
+					}
+				} else if currentStopIndex > destinationIndex {
+					// Reverse direction: extract stops from current-1 down to destination
+					for i := currentStopIndex - 1; i >= destinationIndex; i-- {
+						quay := journeyPattern.Quays[i]
+						nextStops = append(nextStops, StopPlace{
+							ID:   quay.StopPlace.ID,
+							Name: quay.StopPlace.Name,
+							Lat:  quay.StopPlace.Latitude,
+							Lon:  quay.StopPlace.Longitude,
+						})
+					}
+				}
+				// If currentStopIndex == destinationIndex, we're already at destination (no next stops)
 				found = true
 				break
 			}
+		}
+
+		var notices []string
+		for _, notice := range call.ServiceJourney.Line.Notices {
+			notices = append(notices, notice.Text)
+		}
+		for _, notice := range call.Notices {
+			notices = append(notices, notice.Text)
 		}
 
 		if !found {
@@ -248,6 +316,9 @@ func DeparturesFrom(stop StopPlace) (Departures, error) {
 			From:              stop,
 			Destination:       destination,
 			ExpectedDeparture: departureTime,
+			Realtime:          call.Realtime,
+			Notices:           notices,
+			NextStops:         nextStops,
 		}
 		departures = append(departures, departure)
 	}
@@ -278,9 +349,11 @@ type stopPlaceResponse struct {
 type estimatedCall struct {
 	ExpectedDepartureTime string             `json:"expectedDepartureTime"`
 	DestinationDisplay    destinationDisplay `json:"destinationDisplay"`
-	RequestStop           bool               `json:"requestStop"`
 	ServiceJourney        serviceJourney     `json:"serviceJourney"`
 	Quay                  quay               `json:"quay"`
+	Realtime              bool               `json:"realtime"`
+	Notices               []notice           `json:"notices"`
+	Cancellation          bool               `json:"cancellation"`
 }
 
 type destinationDisplay struct {
@@ -294,17 +367,39 @@ type serviceJourney struct {
 }
 
 type line struct {
-	PublicCode    string `json:"publicCode"`
-	TransportMode string `json:"transportMode"`
-	Quays         []quay `json:"quays"`
+	PublicCode      string           `json:"publicCode"`
+	TransportMode   string           `json:"transportMode"`
+	Notices         []notice         `json:"notices"`
+	ID              string           `json:"id"`
+	JourneyPatterns []journeyPattern `json:"journeyPatterns"`
+}
+
+type journeyPattern struct {
+	Quays []journeyPatternQuay `json:"quays"`
+}
+
+type journeyPatternQuay struct {
+	StopPlace journeyPatternStopPlace `json:"stopPlace"`
+}
+
+type journeyPatternStopPlace struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
 }
 
 type quay struct {
-	Latitude   float64 `json:"latitude"`
-	Longitude  float64 `json:"longitude"`
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	PublicCode string  `json:"publicCode"`
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
+type stopPlace struct {
+	ID string `json:"id"`
+}
+
+type notice struct {
+	Text string `json:"text"`
 }
 
 /*
@@ -312,30 +407,41 @@ query ($id: String!) {
   stopPlace(id: $id) {
     name
     id
-    estimatedCalls {
+    estimatedCalls(numberOfDepartures: 12) {
       expectedDepartureTime
       destinationDisplay {
         frontText
       }
-      requestStop
+      quay {
+        latitude
+        longitude
+      }
+      realtime
+      notices {
+        id
+        publicCode
+        text
+      }
+      cancellation
       serviceJourney {
         line {
           publicCode
           transportMode
-          quays {
-            latitude
-            longitude
-            id
-            name(language: "NO")
-            publicCode
+          notices {
+            text
+          }
+          id
+          journeyPatterns {
+            quays {
+              stopPlace {
+                latitude
+                longitude
+                id
+                name(language: "NO")
+              }
+            }
           }
         }
-        directionType
-        id
-      }
-      quay {
-        latitude
-        longitude
       }
     }
   }

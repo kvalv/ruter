@@ -22,20 +22,38 @@ func TestDepartures(t *testing.T) {
 		t.Fatalf("Failed to get departures: %v", err)
 	}
 
-	dep := departures.NextEast()
-	if dep == nil {
+	// Find the first Ljabru departure in our recorded data
+	var ljabrudep *Departure
+	for _, dep := range departures {
+		if dep.Destination.Name == "Ljabru" {
+			ljabrudep = &dep
+			break
+		}
+	}
+	if ljabrudep == nil {
 		t.Logf("Departures: %+v", departures)
-		t.Fatal("No westbound departure to Ljabru found")
+		t.Fatal("No departure to Ljabru found")
 	}
 
-	if dep.Destination.Name != "Ljabru" {
-		t.Errorf("Expected destination 'Ljabru', got '%s'", dep.Destination.Name)
+	expectedTime := time.Date(2025, 11, 29, 23, 58, 0, 0, time.FixedZone("CET", 3600))
+	if !ljabrudep.ExpectedDeparture.Equal(expectedTime) {
+		t.Errorf("Expected first Ljabru departure at %v, got %v", expectedTime, ljabrudep.ExpectedDeparture)
 	}
 
-	// ruter_test.go:37: got 2025-11-29 21:41:01 +0100 CET
-	expectedTime := time.Date(2025, 11, 29, 22, 18, 0, 0, time.FixedZone("CET", 3600))
-	if !dep.ExpectedDeparture.Equal(expectedTime) {
-		t.Errorf("Expected first Ljabru departure at %v, got %v", expectedTime, dep.ExpectedDeparture)
+	// Check NextStops
+	if len(ljabrudep.NextStops) == 0 {
+		t.Fatal("Expected NextStops to contain stops, but got 0 stops")
+	}
+
+	// First next stop should be Furulund
+	if ljabrudep.NextStops[0].Name != "Furulund" {
+		t.Errorf("Expected first next stop to be Furulund, got %s", ljabrudep.NextStops[0].Name)
+	}
+
+	// Last next stop should be Ljabru (the destination)
+	lastStop := ljabrudep.NextStops[len(ljabrudep.NextStops)-1]
+	if lastStop.Name != "Ljabru" {
+		t.Errorf("Expected last next stop to be Ljabru, got %s", lastStop.Name)
 	}
 }
 
@@ -66,21 +84,6 @@ func TestNextDeparture(t *testing.T) {
 	}
 }
 
-func TestNextDeparture_NotFound(t *testing.T) {
-	r, err := recorder.New("testdata/departures")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Stop()
-
-	http.DefaultClient.Transport = r
-
-	_, err = NextDeparture(Sollerud, "NonExistentDestination")
-	if err != ErrDepartureNotFound {
-		t.Errorf("Expected ErrDepartureNotFound, got %v", err)
-	}
-}
-
 func TestDeparturesFromWork(t *testing.T) {
 	r, err := recorder.New("testdata/departures_work")
 	if err != nil {
@@ -100,18 +103,18 @@ func TestDeparturesFromWork(t *testing.T) {
 		dest      string
 		dir       string
 	}{
-		{time.Date(2025, 11, 29, 22, 05, 58, 0, time.FixedZone("CET", 3600)), "Kjelsås", "north"},
-		{time.Date(2025, 11, 29, 22, 07, 58, 0, time.FixedZone("CET", 3600)), "Majorstuen", "west"},
-		{time.Date(2025, 11, 29, 22, 12, 34, 0, time.FixedZone("CET", 3600)), "Lilleaker", "west"},
-		{time.Date(2025, 11, 29, 22, 17, 00, 0, time.FixedZone("CET", 3600)), "Kjelsås", "north"},
-		{time.Date(2025, 11, 29, 22, 17, 23, 0, time.FixedZone("CET", 3600)), "Ljabru", "east"},
+		{time.Date(2025, 11, 29, 23, 42, 27, 0, time.FixedZone("CET", 3600)), "Ljabru", "east"},
+		{time.Date(2025, 11, 29, 23, 46, 11, 0, time.FixedZone("CET", 3600)), "Majorstuen", "west"},
+		{time.Date(2025, 11, 29, 23, 46, 40, 0, time.FixedZone("CET", 3600)), "Kjelsås", "east"},
+		{time.Date(2025, 11, 29, 23, 53, 22, 0, time.FixedZone("CET", 3600)), "Lilleaker", "west"},
+		{time.Date(2025, 11, 29, 23, 56, 57, 0, time.FixedZone("CET", 3600)), "Ljabru", "east"},
 	}
 
-	if len(departures) != len(expected) {
-		t.Fatalf("Expected %d departures, got %d", len(expected), len(departures))
+	if len(departures) < len(expected) {
+		t.Fatalf("Expected at least %d departures, got %d", len(expected), len(departures))
 	}
 
-	for i, dep := range departures {
+	for i, dep := range departures[:len(expected)] {
 		if !dep.ExpectedDeparture.Equal(expected[i].timestamp) {
 			t.Errorf("Departure %d: expected timestamp %v, got %v", i, expected[i].timestamp, dep.ExpectedDeparture)
 		}

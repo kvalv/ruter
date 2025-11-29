@@ -21,17 +21,23 @@ var nextCmd = &cobra.Command{
 	Long:  "Get the next departure from any known stop to a destination in the specified direction (west/east).",
 	Args:  cobra.ExactArgs(2),
 	Run: func(cmd *cobra.Command, args []string) {
-		input := args[0]
+		src := args[0]
 		dest := args[1]
 
 		// Find destination stop by name (case insensitive)
-		stop, err := ruter.FindStopPlaceByName(input)
+		stop, err := ruter.FindStop(src)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: destination '%s' not found\n", input)
+			fmt.Fprintf(os.Stderr, "Error: destination '%s' not found\n", src)
 			os.Exit(1)
 		}
 
-		slog.Info("Stop place found", slog.String("Name", stop.Name), slog.String("ID", stop.ID))
+		slog.Info("Source stop place found", slog.String("Name", stop.Name), slog.String("ID", stop.ID))
+
+		target, err := ruter.FindStop(dest)
+		if err != nil {
+			slog.Info("Destination stop not found as stop place, will try directional search", slog.String("dest", dest))
+			os.Exit(1)
+		}
 
 		departures, err := ruter.DeparturesFrom(*stop)
 
@@ -46,20 +52,32 @@ var nextCmd = &cobra.Command{
 		case "south":
 			match = departures.NextSouth()
 		default:
-			stop, err := ruter.FindStopPlaceByName(dest)
-			if err != nil {
-				slog.Error("Not supported destination")
-			}
+			slog.Info("Destination stop is a known stop place", slog.String("Name", target.Name), slog.String("ID", target.ID))
 			for _, dep := range departures {
-				if dep.Destination.Name == stop.Name {
+				if dep.Destination.Name == target.Name {
 					match = &dep
 					break
 				}
 				slog.Info("No match",
 					slog.String("dest", dep.Destination.Name),
 					slog.String("id", dep.Destination.ID),
-					slog.String("searchID", stop.ID),
+					slog.String("targetID", target.ID),
 				)
+			}
+			// not destination - then try by next targets
+			for _, dep := range departures {
+				slog.Info("Checking departure",
+					slog.String("dest", dep.Destination.Name),
+					slog.String("id", dep.Destination.ID),
+					slog.Int64("nextStopsCount", int64(len(dep.NextStops))),
+				)
+				for _, st := range dep.NextStops {
+					fmt.Printf("   name=%s (%s) \n", st.Name, st.ID)
+					if st.ID == target.ID || st.Name == target.Name {
+						match = &dep
+						break
+					}
+				}
 			}
 		}
 

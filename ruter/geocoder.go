@@ -39,7 +39,7 @@ var GeocoderURI = "https://api.entur.io/geocoder/v1/autocomplete"
 
 func FindStopPlace(name string) (StopPlace, error) {
 	// First, try to find in known stop places with ID/name/alias priority
-	if stop, err := FindStopPlaceByName(name); err == nil {
+	if stop, err := FindStop(name); err == nil {
 		return *stop, nil
 	}
 
